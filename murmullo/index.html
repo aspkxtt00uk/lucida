@@ -58,7 +58,8 @@ input[type=range]{width:100%;accent-color:var(--voz);height:32px}
 .meter i{position:absolute;inset:0 auto 0 0;width:0;background:linear-gradient(90deg,var(--rui),var(--voz));border-radius:7px}
 .meter b{position:absolute;top:0;bottom:0;width:2px;background:var(--ink);left:0}
 .chip{display:inline-block;padding:1px 10px;border-radius:999px;font-size:13px;font-weight:600;white-space:nowrap}
-.chip.voz{background:rgb(185 166 255/.16);color:var(--voz)}.chip.ronquido{background:rgb(255 143 112/.15);color:var(--ron)}.chip.ruido{background:rgb(133 146 184/.18);color:var(--rui)}
+.chip.voz{background:rgb(185 166 255/.16);color:var(--voz)}.chip.ronquido{background:rgb(255 143 112/.15);color:var(--ron)}.chip.ruido{background:rgb(133 146 184/.18);color:var(--rui)}.chip.resp,.chip.nada{background:rgb(165 157 200/.12);color:var(--mu)}
+.log{list-style:none;padding:0;margin:6px 0 12px;font-size:13px;color:var(--mu)}.log li{padding:7px 0;border-top:1px solid var(--ln)}
 .tips{padding-left:20px;margin:0}.tips li{margin:6px 0}
 .err{background:rgb(255 143 112/.12);border:1px solid rgb(255 143 112/.4);border-radius:14px;padding:12px 14px;margin:12px 0}
 </style>
@@ -91,9 +92,10 @@ input[type=range]{width:100%;accent-color:var(--voz);height:32px}
 
   <div class="card">
     <h3>Probar el micro</h3>
-    <p class="muted sm">Ronca de mentira, habla un poco o da un golpe en la mesa y mira qué detecta. La raya blanca es el umbral.</p>
+    <p class="muted sm">Respira normal, ronca de mentira varias veces seguidas o habla un poco, y mira qué detecta. Cada sonido tarda unos 16 segundos en clasificarse porque la app mira si se repite al ritmo de tu respiración. La raya blanca es el umbral.</p>
     <div class="meter"><i id="mLevel"></i><b id="mThr" style="left:-4px"></b></div>
     <p id="liveLabel" class="sm muted">Micro apagado.</p>
+    <ul id="liveLog" class="log"></ul>
     <button id="testBtn">Probar</button>
   </div>
 
@@ -160,7 +162,7 @@ input[type=range]{width:100%;accent-color:var(--voz);height:32px}
 <script type="module">
 const $=s=>document.querySelector(s);
 const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const SR=16000,HOP=800,FPS=20,N=1024,RING=SR*40;
+const SR=16000,HOP=800,FPS=20,N=1024,RING=SR*90;
 const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,7);
 const hm=t=>new Date(t).toLocaleTimeString('es-ES',{hour:'2-digit',minute:'2-digit'});
 const fmtD=t=>new Date(t).toLocaleDateString('es-ES',{weekday:'short',day:'numeric',month:'short'}).replace(/,/g,'');
@@ -170,13 +172,13 @@ const mb=b=>(b/1048576).toFixed(b<10485760?1:0);
 const css=n=>getComputedStyle(document.documentElement).getPropertyValue(n).trim();
 const IC={play:'<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M8 5v14l11-7z" fill="currentColor"/></svg>',
   pause:'<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M7 5h4v14H7zM13 5h4v14h-4z" fill="currentColor"/></svg>'};
-const LBL={voz:'voz',ronquido:'ronquido',ruido:'ruido'};
+const LBL={voz:'voz',ronquido:'ronquido',ruido:'ruido',resp:'respiración',nada:'nada'};
 
 /* ---------- ajustes */
 const DEF={mode:'negro',delay:0,sens:3,otros:true,lang:'auto',model:'base'};
 const cfg={...DEF};try{Object.assign(cfg,JSON.parse(localStorage.getItem('murmullo.cfg')||'{}'))}catch{}
 const saveCfg=()=>{try{localStorage.setItem('murmullo.cfg',JSON.stringify(cfg))}catch{}};
-const sensDb=v=>15-2*v;
+const sensDb=v=>16-2*v;
 
 /* ---------- base de datos (IndexedDB) */
 const DB=(()=>{let p;
@@ -204,29 +206,37 @@ const win=new Float32Array(N).map((_,i)=>.5-.5*Math.cos(2*Math.PI*i/(N-1)));
 const rev=new Uint16Array(N);for(let i=0;i<N;i++){let r=0;for(let j=0;j<10;j++)r|=((i>>j)&1)<<(9-j);rev[i]=r}
 const cs=new Float64Array(N/2),sn=new Float64Array(N/2);for(let i=0;i<N/2;i++){cs[i]=Math.cos(2*Math.PI*i/N);sn[i]=-Math.sin(2*Math.PI*i/N)}
 const re=new Float64Array(N),im=new Float64Array(N),hist=new Float32Array(N);
+const LG=1536,SEG=1450,AL=800,ML=640,lng=new Float32Array(LG),seg=new Float64Array(SEG),rv=new Float64Array(ML+2);
 function features(x){
   let ms=0;for(let i=0;i<x.length;i++)ms+=x[i]*x[i];
-  hist.copyWithin(0,HOP);hist.set(x,N-HOP);
+  hist.copyWithin(0,HOP);hist.set(x,N-HOP);lng.copyWithin(0,HOP);lng.set(x,LG-HOP);
   for(let i=0;i<N;i++){re[rev[i]]=hist[i]*win[i];im[rev[i]]=0}
   for(let s=2;s<=N;s<<=1){const h=s>>1,st=N/s;for(let i=0;i<N;i+=s)for(let j=0;j<h;j++){const k=j*st,a=i+j,b=a+h,
     tr=re[b]*cs[k]-im[b]*sn[k],ti=re[b]*sn[k]+im[b]*cs[k];re[b]=re[a]-tr;im[b]=im[a]-ti;re[a]+=tr;im[a]+=ti}}
-  let el=0,em=0,eh=0,cw=0;
-  for(let k=3;k<512;k++){const p=re[k]*re[k]+im[k]*im[k];if(k<20)el+=p;else if(k<218)em+=p;else eh+=p;cw+=p*k}
+  let el=0,em=0,eh=0,cw=0,sl=0,sa=0;
+  for(let k=3;k<512;k++){const p=re[k]*re[k]+im[k]*im[k];if(k<20)el+=p;else if(k<218)em+=p;else eh+=p;cw+=p*k;if(k>=6&&k<256){sl+=Math.log(p+1e-14);sa+=p}}
   const t=el+em+eh+1e-20;
-  return{db:10*Math.log10(ms/x.length+1e-12),low:el/t,hi:eh/t,cen:cw/t*SR/N};
+  return{db:10*Math.log10(ms/x.length+1e-12),low:el/t,hi:eh/t,cen:cw/t*SR/N,flat:Math.exp(sl/250)/(sa/250+1e-14),vo:0,f0:0};
 }
-function countPeaks(d){let lo=d[0],hi=d[0],up=true,n=0;
-  for(const v of d){if(up){if(v>hi)hi=v;if(v<lo){lo=v;hi=v}if(hi-lo>=4&&hi-v>=3){n++;up=false;lo=v}}
-    else{if(v<lo)lo=v;if(v-lo>=3){up=true;hi=v}}}
-  if(up&&hi-lo>=4)n++;return n}
-function classify(d,low,hi,cen,peaks){const rate=peaks/d;
-  if(d>=.25&&d<=4.5&&(low>=.45||cen<450)&&rate<=2.5&&peaks<=3)return'ronquido';
-  if(d>=.4&&low<.45&&hi<.35&&cen>=350&&cen<=3200&&rate<=9&&(peaks>=2||(peaks>=1&&d>=.6)))return'voz';
-  return'ruido'}
+/* periodicidad (autocorrelación 25–400 Hz): voz y ronquido vibran, respirar es soplo */
+function voice(ft){
+  const o=LG-SEG;let m=0;for(let i=0;i<SEG;i++)m+=lng[o+i];m/=SEG;
+  for(let i=0;i<SEG;i++)seg[i]=lng[o+i]-m;
+  let e1=0,e2=0;for(let i=0;i<AL;i++){e1+=seg[i]*seg[i];e2+=seg[i+39]*seg[i+39]}
+  for(let t=39;t<=ML+1;t++){let r=0;for(let i=0;i<AL;i++)r+=seg[i]*seg[i+t];rv[t]=r/Math.sqrt(e1*e2+1e-20);e2+=seg[t+AL]*seg[t+AL]-seg[t]*seg[t]}
+  let best=0,bl=0;for(let t=40;t<=ML;t++)if(rv[t]>rv[t-1]&&rv[t]>=rv[t+1]&&rv[t]>best){best=rv[t];bl=t}
+  ft.vo=best;ft.f0=bl?SR/bl:0;
+}
+function countPeaks(d,up=5,dn=4){let lo=d[0],hi=d[0],u=true,n=0;
+  for(const v of d){if(u){if(v>hi)hi=v;if(v<lo){lo=v;hi=v}if(hi-lo>=up&&hi-v>=dn){n++;u=false;lo=v}}
+    else{if(v<lo)lo=v;if(v-lo>=dn){u=true;hi=v}}}
+  if(u&&hi-lo>=up)n++;return n}
 
-/* ---------- motor de la noche */
+/* ---------- motor de la noche
+   Cada sonido se decide 16 s después de acabar, cuando ya se sabe si se repite con el ritmo de la respiración:
+   con ritmo → ronquido o respiración (esta no se guarda); sin ritmo → voz si tiene tono y sílabas, ruido si es fuerte. */
 const E={running:false};let session=null;
-const wallOf=fr=>E.nowW-(E.frame-1-fr)*50;
+const DELAY=320,wallOf=fr=>E.nowW-(E.frame-1-fr)*50;
 function onChunk(x){
   const now=Date.now(),f=E.frame++;E.nowW=now;
   const base=f*HOP;for(let i=0;i<HOP;i++){const v=x[i]*32767;E.ring[(base+i)%RING]=v>32767?32767:v<-32768?-32768:v}
@@ -234,10 +244,11 @@ function onChunk(x){
   if(E.floor==null){E.cal.push(ft.db);if(E.cal.length>=40){const s=[...E.cal].sort((a,b)=>a-b);E.floor=s[12]}}
   else if(ft.db<E.floor)E.floor+=(ft.db-E.floor)*.05;else E.floor+=Math.min(.004,(ft.db-E.floor)*.01);
   const act=E.floor!=null&&ft.db>E.floor+E.sens&&ft.db>-78;E.level=ft.db;E.act=act;
+  if(act)voice(ft);
   if(f%4===0&&!E.test)$('#ndot').style.opacity=act?'.9':'.15';
   if(E.floor==null||(!E.test&&now<E.listenFrom)){E.B=null;return}
   if(!E.test){
-    if(!E.span||now-E.lastW>5000){if(E.span){closeTalk();closeSnore();E.B=null}E.span=[now,now];session.cov.push(E.span)}else E.span[1]=now;
+    if(!E.span||now-E.lastW>5000){if(E.span)flush();E.span=[now,now];session.cov.push(E.span)}else E.span[1]=now;
     E.lastW=now;
     const m=Math.floor((now-session.start)/60000);
     if(!E.min||E.min.m!==m){pushMin();E.min={m,s:0,n:0,x:-200}}
@@ -245,26 +256,41 @@ function onChunk(x){
   }
   if(act){if(!E.B)E.B={f0:f,t0:now,fr:[]};E.B.last=f}
   if(E.B){ft.a=act;E.B.fr.push(ft);if(f-E.B.last>12||E.B.fr.length>600)endBurst(f,now)}
+  const H=f-DELAY;
+  while(E.ri<E.R.length&&E.R[E.ri].f1<=H)route(E.R[E.ri++]);
+  while(E.ri>0&&E.R[0].f1<H-600){E.R.shift();E.ri--}
   if(E.test)return;
-  if(E.T&&((f-E.T.f1>60&&!(E.B&&E.B.f0-E.T.f1<=60))||E.T.f1-E.T.f0>500))closeTalk();
-  if(E.P&&f/FPS-E.P.lastOn>12&&!(E.B&&E.B.f0/FPS-E.P.lastOn<=9))closeSnore();
+  const nx=E.ri<E.R.length?E.R[E.ri].f0:E.B?E.B.f0:Infinity;
+  if(E.T&&((H-E.T.f1>60&&nx-E.T.f1>60)||E.T.f1-E.T.f0>500))closeTalk();
+  if(E.P&&H/FPS-E.P.lastOn>12&&nx/FPS-E.P.lastOn>9)closeSnore();
   for(let i=E.pend.length-1;i>=0;i--)if(f>=E.pend[i].to)saveClip(E.pend.splice(i,1)[0]);
   if(now-E.saved>30000){E.saved=now;saveSession()}
 }
+function flush(){if(E.B)endBurst(E.frame-1,E.nowW);while(E.ri<E.R.length)route(E.R[E.ri++]);if(!E.test){closeTalk();closeSnore()}}
 function pushMin(){const q=E.min;if(q&&q.n&&session)session.mins.push({m:q.m,a:+(q.s/q.n).toFixed(1),x:+q.x.toFixed(1),f:+E.floor.toFixed(1)})}
 function endBurst(f,now){
   const B=E.B;E.B=null;const fr=B.fr.slice(0,B.last-B.f0+1),d=fr.length/FPS;
-  let low=0,hi=0,cen=0,n=0,pk=-200;
-  for(const q of fr){if(q.db>pk)pk=q.db;if(q.a){low+=q.low;hi+=q.hi;cen+=q.cen;n++}}
-  low/=n;hi/=n;cen/=n;
-  const peaks=countPeaks(fr.map(q=>q.db));
-  const b={f0:B.f0,f1:B.last,t0:B.t0,t1:now-(f-B.last)*50,d,low,hi,cen,peaks,rel:pk-E.floor,kind:classify(d,low,hi,cen,peaks)};
-  if(E.test)return showLive(b);
-  if(b.kind==='ronquido')onSnore(b);else onOther(b);
+  let low=0,hi=0,cen=0,flat=0,n=0,pk=-200,vs=0,vl=0;
+  for(const q of fr){if(q.db>pk)pk=q.db;if(q.a){n++;low+=q.low;hi+=q.hi;cen+=q.cen;flat+=q.flat;if(q.vo>=.5){if(q.f0>=75&&q.f0<=400)vs++;else vl++}}}
+  E.R.push({f0:B.f0,f1:B.last,t0:B.t0,t1:now-(f-B.last)*50,on:B.f0/FPS,d,low:low/n,hi:hi/n,cen:cen/n,flat:flat/n,vfs:vs/n,vfl:(vs+vl)/n,
+    syl:countPeaks(fr.map(q=>q.db)),rel:pk-E.floor,kind:null});
+  if(E.test)$('#liveLabel').textContent=`Oído algo (${d.toFixed(1)} s). Mirando si se repite con tu respiración…`;
 }
+function decide(b){
+  const nb=E.R.filter(c=>c!==b&&Math.abs(c.on-b.on)<=15&&c.d>=b.d*.4&&c.d<=b.d*2.5);
+  b.resp=nb.length>=3&&b.d<=5;
+  const speechy=b.vfs>=.3&&b.syl>=2&&b.flat<.35&&b.cen>=250&&b.cen<=3500&&b.rel>=10;
+  if(speechy&&(!b.resp||(b.syl>=3&&b.vfs>=.45)))b.kind='voz';
+  else if(b.resp){const s=[...E.br].sort((a,c)=>a-c),base=Math.min(s.length>=8?s[Math.floor(s.length*.3)]:Infinity,...nb.map(c=>c.rel));
+    const sc=(b.vfl>=.3)+(b.flat<.2)+(b.low>=.3)+(b.rel>=base+6)+(b.rel>=base+10);
+    b.kind=sc>=2?'ronquido':'resp';if(b.kind==='resp'){E.br.push(b.rel);if(E.br.length>200)E.br.shift()}}
+  else b.kind=b.rel>=18?'ruido':'nada';
+}
+function route(b){decide(b);if(E.dbg)E.dbg.push(Object.fromEntries(Object.entries(b).map(([k,v])=>[k,typeof v==='number'?+v.toFixed(2):v])));if(E.test)return showLive(b);
+  if(b.kind==='ronquido')onSnore(b);else if(b.kind==='voz')onTalk(b);else if(b.kind==='ruido')onNoise(b)}
 function schedule(type,from,to){const id=uid();E.pend.push({id,type,from,to,t0:wallOf(from)});return id}
 function onSnore(b){
-  let P=E.P;const on=b.f0/FPS;
+  let P=E.P;const on=b.on;
   if(P&&on-P.lastOn<=9){if(on-P.lastOn>=1.8)P.rh++;P.n++;P.lastOn=on;P.f1=b.f1;P.t1=b.t1;P.rels.push(b.rel)}
   else{closeSnore();P=E.P={f0:b.f0,f1:b.f1,t0:b.t0,t1:b.t1,lastOn:on,n:1,rh:0,rels:[b.rel],ok:false,clip:null}}
   if(!P.ok&&P.n>=3&&P.rh>=2){P.ok=true;
@@ -272,17 +298,12 @@ function onSnore(b){
 }
 function closeSnore(){const P=E.P;E.P=null;if(!P||!P.ok)return;
   session.snore.push({t0:P.t0,t1:P.t1,n:P.n,rel:+(P.rels.reduce((a,v)=>a+v,0)/P.rels.length).toFixed(1),clip:P.clip})}
-function onOther(b){
-  const T=E.T;
-  if(b.kind==='voz'){
-    if(T&&b.f0-T.f1<=60){T.f1=b.f1;T.t1=b.t1;T.sp+=b.d;T.n++;T.rel=Math.max(T.rel,b.rel)}
-    else{closeTalk();E.T={f0:b.f0,f1:b.f1,t0:b.t0,t1:b.t1,sp:b.d,n:1,rel:b.rel}}
-    return}
-  if(T&&b.f0-T.f1<=30){T.f1=b.f1;T.t1=b.t1;return}
-  if(b.rel>=18)addNoise(b);
-}
+function onTalk(b){const T=E.T;
+  if(T&&b.f0-T.f1<=60){T.f1=b.f1;T.t1=b.t1;T.sp+=b.d;T.n++;T.rel=Math.max(T.rel,b.rel)}
+  else{closeTalk();E.T={f0:b.f0,f1:b.f1,t0:b.t0,t1:b.t1,sp:b.d,n:1,rel:b.rel}}}
+function onNoise(b){const T=E.T;if(T&&b.f0-T.f1<=30){T.f1=b.f1;T.t1=b.t1;return}addNoise(b)}
 function closeTalk(){const T=E.T;E.T=null;if(!T)return;
-  if(T.sp>=.6||T.n>=2){const ev={id:uid(),type:'voz',t0:T.t0,t1:T.t1,rel:+T.rel.toFixed(1),clip:null};
+  if(T.sp>=.5||T.n>=2){const ev={id:uid(),type:'voz',t0:T.t0,t1:T.t1,rel:+T.rel.toFixed(1),clip:null};
     if(E.counts.voz<60){E.counts.voz++;ev.clip=schedule('voz',T.f0-20,T.f1+20)}session.events.push(ev)}
   else if(T.rel>=18)addNoise(T)}
 function addNoise(b){const ev={id:uid(),type:'ruido',t0:b.t0,t1:b.t1,rel:+b.rel.toFixed(1),clip:null};
@@ -311,7 +332,7 @@ async function startAudio(test,listenFrom=0){
   }
   src.connect(node);node.connect(mute);hist.fill(0);
   Object.assign(E,{running:true,test,stream,ctx,node,frame:0,ring:new Int16Array(RING),floor:null,cal:[],sens:sensDb(cfg.sens),listenFrom,
-    B:null,T:null,P:null,pend:[],counts:{voz:0,ruido:0,ronquido:0},span:null,lastW:0,min:null,saved:Date.now(),saveNoise:cfg.otros,level:-100,act:false});
+    B:null,T:null,P:null,pend:[],R:[],ri:0,br:[],log:[],counts:{voz:0,ruido:0,ronquido:0},span:null,lastW:0,min:null,saved:Date.now(),saveNoise:cfg.otros,level:-100,act:false});
   stream.getAudioTracks()[0].addEventListener('ended',()=>{E.cut=true});
 }
 function stopAudio(){if(!E.running)return;E.running=false;
@@ -348,7 +369,7 @@ function showCtl(){$('#nctl').classList.add('show');clearTimeout(ctlT);ctlT=setT
 async function stopNight(){
   if(!session)return;
   stopAudio();
-  closeTalk();closeSnore();pushMin();E.min=null;
+  flush();pushMin();E.min=null;
   for(const p of E.pend.splice(0))saveClip(p);
   session.end=Date.now();await saveSession();
   unwake();clearInterval(clockT);$('#night').hidden=true;
@@ -364,12 +385,13 @@ document.addEventListener('visibilitychange',()=>{
 
 /* ---------- prueba de micro */
 function showLive(b){
-  $('#liveLabel').innerHTML=`Eso sonó a <span class="chip ${b.kind}">${LBL[b.kind]}</span> · ${b.d.toFixed(1)} s · graves ${Math.round(b.low*100)} % · tono ${Math.round(b.cen)} Hz · golpes de voz ${b.peaks}`;
+  const li=`<li><span class="chip ${b.kind}">${LBL[b.kind]}</span> ${b.d.toFixed(1)} s · +${Math.round(b.rel)} dB · tono de voz ${Math.round(b.vfs*100)} % · vibración ${Math.round(b.vfl*100)} % · sílabas ${b.syl} · soplo ${Math.round(b.flat*100)} % · graves ${Math.round(b.low*100)} %${b.resp?' · con ritmo':''}</li>`;
+  E.log=[li,...E.log].slice(0,8);$('#liveLog').innerHTML=E.log.join('');$('#liveLabel').textContent='Lo último que oí (lo más nuevo arriba):';
 }
 async function startTest(){
   $('#homeErr').innerHTML='';
   try{await startAudio(true)}catch(e){$('#homeErr').innerHTML=`<div class="err">${micError(e)}</div>`;return}
-  $('#testBtn').textContent='Parar';$('#liveLabel').textContent='Calibrando el silencio, 2 segundos…';
+  $('#testBtn').textContent='Parar';$('#liveLog').innerHTML='';$('#liveLabel').textContent='Calibrando el silencio, 2 segundos…';
   const pos=v=>Math.max(0,Math.min(1,(v+80)/70))*100;
   const loop=()=>{if(!E.running||!E.test)return;$('#mLevel').style.width=pos(E.level)+'%';
     if(E.floor!=null){$('#mThr').style.left=pos(E.floor+E.sens)+'%';if($('#liveLabel').textContent.startsWith('Calibrando'))$('#liveLabel').textContent='Listo. Haz algún ruido.'}
@@ -526,6 +548,13 @@ function modeHelp(){$('#modeHelp').textContent=cfg.mode==='negro'
 bindSeg('#sMode','mode');bindSeg('#sDelay','delay');modeHelp();
 $('#sSens').value=cfg.sens;$('#sSens').oninput=e=>{cfg.sens=+e.target.value;saveCfg();if(E.running)E.sens=sensDb(cfg.sens)};
 $('#sOtros').checked=cfg.otros;$('#sOtros').onchange=e=>{cfg.otros=e.target.checked;saveCfg()};
+
+/* banco de pruebas: solo con ?debug en la dirección */
+if(location.search.includes('debug'))window.__sim=(i16,test)=>{session={id:'dbg'+Date.now(),start:Date.now(),end:null,cov:[],mins:[],snore:[],events:[],mode:'negro',delay:0,sens:cfg.sens};
+  Object.assign(E,{running:false,test,frame:0,ring:new Int16Array(RING),floor:null,cal:[],sens:sensDb(cfg.sens),listenFrom:0,B:null,T:null,P:null,pend:[],R:[],ri:0,br:[],log:[],
+    counts:{voz:0,ruido:0,ronquido:0},span:null,lastW:0,min:null,saved:Date.now(),saveNoise:true,level:-100,act:false,dbg:[]});hist.fill(0);lng.fill(0);
+  for(let o=0;o+HOP<=i16.length;o+=HOP){const x=new Float32Array(HOP);for(let i=0;i<HOP;i++)x[i]=i16[o+i]/32768;onChunk(x)}
+  flush();const r={snore:session.snore,events:session.events,dbg:E.dbg};session=null;E.dbg=null;return r};
 
 /* dibujo de portada */
 {let sd=7;const rnd=()=>((sd=sd*16807%2147483647)/2147483647);let st='',wv='';
